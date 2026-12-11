@@ -1,0 +1,20 @@
+{
+  "name": "doclens-ai",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": ["apps/*"],
+  "scripts": {
+    "dev": "concurrently -k -n web,api \"npm run dev -w @doclens/web\" \"npm run dev -w @doclens/api\"",
+    "build": "npm run build -w @doclens/web && npm run build -w @doclens/api",
+    "lint": "npm run lint --workspaces",
+    "typecheck": "npm run typecheck --workspaces"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.0.0",
+    "concurrently": "^9.0.0",
+    "eslint": "^9.0.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.0.0"
+  },
+  "engines": { "node": ">=20.9.0" }
+}
