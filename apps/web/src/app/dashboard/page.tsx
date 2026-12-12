@@ -1,15 +1,45 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ApiClientError, authApi } from '@/lib/api';
+import { ApiClientError, authApi, documentsApi } from '@/lib/api';
 import type { PublicUser } from '@/types/auth';
+import type { DocumentDetail, DocumentSummary } from '@/types/document';
+import { DocumentUpload } from '@/components/documents/document-upload';
+import { DocumentList } from '@/components/documents/document-list';
+import { DocumentPreview } from '@/components/documents/document-preview';
+import { SemanticSearch } from '@/components/retrieval/semantic-search';
 
 export default function DashboardPage() {
   const router = useRouter();
   const [user, setUser] = useState<PublicUser | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [documents, setDocuments] = useState<DocumentSummary[]>([]);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<DocumentDetail | null>(null);
+  const [libraryError, setLibraryError] = useState('');
+
+  const loadDocuments = useCallback(async (pageNumber: number) => {
+    try {
+      const result = await documentsApi.list(pageNumber);
+      setDocuments(result.documents);
+      setTotalPages(result.pagination.totalPages);
+      setLibraryError('');
+    } catch (caught) {
+      if (caught instanceof ApiClientError && caught.status === 401) router.replace('/login');
+      else setLibraryError('Unable to load your documents. Please try again.');
+    }
+  }, [router]);
+
+  const selectDocument = useCallback(async (id: string) => {
+    setSelectedId(id); setDetail(null);
+    try {
+      setDetail(await documentsApi.detail(id));
+    } catch { setLibraryError('Unable to load this document.'); }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -22,6 +52,45 @@ export default function DashboardPage() {
     });
     return () => { active = false; };
   }, [router]);
+
+  useEffect(() => {
+    if (user) void Promise.resolve().then(() => loadDocuments(page));
+  }, [user, page, loadDocuments]);
+
+  useEffect(() => {
+    if (!user || !documents.some((document) => ['uploading', 'pending', 'processing', 'extracted', 'indexing'].includes(document.status))) return;
+    const interval = setInterval(() => {
+      void loadDocuments(page);
+      if (selectedId) {
+        void documentsApi.status(selectedId).then((status) => {
+          if (status.status !== detail?.version.status ||
+              status.pagesProcessed !== detail?.version.pagesProcessed ||
+              status.embeddedChunkCount !== detail?.version.embeddedChunkCount ||
+              status.chunkCount !== detail?.version.chunkCount) {
+            void documentsApi.detail(selectedId).then(setDetail).catch(() => {});
+          }
+        }).catch(() => {});
+      }
+    }, 3000);
+    return () => clearInterval(interval);
+  }, [user, documents, page, selectedId, detail?.version.status, detail?.version.pagesProcessed,
+    detail?.version.embeddedChunkCount, detail?.version.chunkCount, loadDocuments]);
+
+  function uploaded(id: string) {
+    setPage(1);
+    void loadDocuments(1);
+    void selectDocument(id);
+  }
+
+  async function retrySelected() {
+    if (!selectedId) return;
+    try {
+      await documentsApi.retryIndexing(selectedId);
+      await Promise.all([loadDocuments(page), selectDocument(selectedId)]);
+    } catch (caught) {
+      setLibraryError(caught instanceof Error ? caught.message : 'Unable to retry indexing.');
+    }
+  }
 
   async function logout() {
     setError('');
@@ -39,18 +108,22 @@ export default function DashboardPage() {
   if (!user) return <main role="alert" className="flex min-h-screen items-center justify-center bg-slate-950 px-5 text-center text-red-200">{error}</main>;
 
   return (
-    <main className="min-h-screen bg-slate-950 px-5 py-8 text-slate-50 sm:px-10">
-      <div className="mx-auto max-w-5xl">
+    <main className="min-h-screen bg-slate-950 px-4 py-6 text-slate-50 sm:px-8">
+      <div className="mx-auto max-w-7xl">
         <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-6">
           <span className="text-lg font-bold tracking-wide text-cyan-300">DocLens AI</span>
-          <button onClick={logout} className="rounded-lg border border-slate-700 px-4 py-2 text-sm hover:border-cyan-400">Log out</button>
+          <div className="flex items-center gap-4"><span className="text-sm text-slate-300">{user.name}</span><button onClick={logout} className="rounded-lg border border-slate-700 px-4 py-2 text-sm hover:border-cyan-400">Log out</button></div>
         </header>
-        <section className="py-10"><h1 className="text-3xl font-semibold">Welcome, {user.name}</h1><p className="mt-2 text-slate-400">Your secure document workspace is ready.</p></section>
+        <section className="py-8"><h1 className="text-3xl font-semibold">Your document workspace</h1><p className="mt-2 text-slate-400">Upload PDFs, review extracted pages, and prepare for citation-driven search.</p></section>
         {error && <p role="alert" className="mb-5 text-red-300">{error}</p>}
-        <div className="grid gap-6 md:grid-cols-2">
-          <section className="rounded-xl border border-slate-800 bg-slate-900 p-6"><h2 className="text-xl font-semibold">Your profile</h2><p className="mt-5 text-sm text-slate-400">Name</p><p>{user.name}</p><p className="mt-4 text-sm text-slate-400">Email</p><p>{user.email}</p></section>
-          <section className="rounded-xl border border-slate-800 bg-slate-900 p-6"><h2 className="text-xl font-semibold">Document library</h2><p className="mt-5 text-slate-400">Document uploads are coming in a future phase.</p></section>
-          <section className="rounded-xl border border-slate-800 bg-slate-900 p-6 md:col-span-2"><h2 className="text-xl font-semibold">Ask your documents</h2><p className="mt-5 text-slate-400">Citation-driven chat is coming in a future phase.</p></section>
+        <div className="grid gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
+          <aside><DocumentUpload onUploaded={uploaded} />{libraryError && <p role="alert" className="mt-4 text-sm text-red-300">{libraryError}</p>}<DocumentList documents={documents} selectedId={selectedId} onSelect={(id) => void selectDocument(id)} page={page} totalPages={totalPages} onPageChange={setPage} /></aside>
+          <div className="space-y-6">
+            <section className="min-h-96 rounded-2xl border border-slate-800 bg-slate-900/50 p-6">
+              {selectedId && !detail ? <p className="text-slate-400">Loading document…</p> : detail ? <DocumentPreview detail={detail} onRetry={() => void retrySelected()} /> : <div className="flex min-h-80 items-center justify-center text-center text-slate-400">Select a document to preview its PDF and extracted pages.</div>}
+            </section>
+            <SemanticSearch documents={documents} />
+          </div>
         </div>
       </div>
     </main>

@@ -41,5 +41,5 @@ test('health endpoint returns status, message, timestamp, and configured CORS or
 test('unknown route returns JSON 404', async () => {
   const response = await fetch(`${baseUrl}/api/missing`);
   assert.equal(response.status, 404);
-  assert.deepEqual(await response.json(), { status: 'error', message: 'Route not found' });
+  assert.deepEqual(await response.json(), { success: false, error: { code: 'NOT_FOUND', message: 'Route not found' } });
 });

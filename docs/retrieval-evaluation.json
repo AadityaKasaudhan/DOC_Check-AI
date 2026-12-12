@@ -1,0 +1,44 @@
+{
+  "status": "fixture-only; no Atlas retrieval results recorded",
+  "documents": [
+    {
+      "key": "policy",
+      "title": "Employee Policy",
+      "pages": [
+        "Full-time employees receive 20 annual leave days. Requests require manager approval.",
+        "Employees may carry over up to 5 unused leave days."
+      ]
+    },
+    {
+      "key": "financial",
+      "title": "Financial Report",
+      "pages": [
+        "Annual financial summary.",
+        "Department | Revenue | Growth\nSales | ₹50 crore | 15%\nMarketing | ₹20 crore | 8%"
+      ]
+    },
+    {
+      "key": "manual",
+      "title": "Product Manual",
+      "pages": [
+        "The device warranty lasts two years from purchase.",
+        "To reset the device, hold the reset button for ten seconds."
+      ]
+    },
+    {
+      "key": "old-policy",
+      "title": "Policy (outdated version fixture)",
+      "pages": ["An outdated version states 12 annual leave days."],
+      "note": "Test only as a non-active version when version replacement exists; Phase 04 has no version-replacement endpoint."
+    }
+  ],
+  "queries": [
+    { "query": "How many annual leave days are provided?", "expectedDocument": "policy", "expectedPage": 1, "expectedText": "20 annual leave days" },
+    { "query": "What was the marketing revenue?", "expectedDocument": "financial", "expectedPage": 2, "expectedText": "₹20 crore" },
+    { "query": "What percentage growth did sales achieve?", "expectedDocument": "financial", "expectedPage": 2, "expectedText": "15%" },
+    { "query": "What is the warranty period?", "expectedDocument": "manual", "expectedPage": 1, "expectedText": "two years" },
+    { "query": "Which department has the highest reported revenue?", "expectedDocument": "financial", "expectedPage": 2, "expectedText": "Sales | ₹50 crore" },
+    { "query": "Where is the reset procedure described?", "expectedDocument": "manual", "expectedPage": 2, "expectedText": "hold the reset button" },
+    { "query": "What is the CEO's home address?", "expectedDocument": null, "expectedPage": null, "expectedText": null }
+  ]
+}

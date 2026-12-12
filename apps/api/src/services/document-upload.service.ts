@@ -1,0 +1,96 @@
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { open } from 'node:fs/promises';
+import mongoose from 'mongoose';
+import { z } from 'zod';
+import { env } from '../config/env.js';
+import { Document } from '../models/document.model.js';
+import { DocumentVersion } from '../models/document-version.model.js';
+import { removeTemporaryUpload } from '../middleware/upload.js';
+import { ApiError } from '../utils/api-error.js';
+import { deleteStoredPdf, storePdf } from './file-storage.service.js';
+
+const titleSchema = z.string().trim().min(1).max(200);
+
+export function safeFileName(original: string): string {
+  const base = original.replace(/\\/g, '/').split('/').pop() ?? 'document.pdf';
+  return [...base].map((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127 ||
+    '<>:"|?*'.includes(character) ? '_' : character).join('').slice(0, 255) || 'document.pdf';
+}
+
+async function hashAndCheckPdf(file: Express.Multer.File): Promise<string> {
+  if (file.size < 5) throw new ApiError(400, 'EMPTY_FILE', 'PDF file is empty');
+  const handle = await open(file.path, 'r');
+  try {
+    const signature = Buffer.alloc(5);
+    await handle.read(signature, 0, 5, 0);
+    if (signature.toString('ascii') !== '%PDF-') {
+      throw new ApiError(415, 'UNSUPPORTED_FILE', 'File content is not a PDF');
+    }
+  } finally {
+    await handle.close();
+  }
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file.path)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+export async function acceptDocument(userId: string, file: Express.Multer.File | undefined, title: unknown) {
+  if (!file) throw new ApiError(400, 'INVALID_UPLOAD', 'A PDF file is required');
+  try {
+    const fileHash = await hashAndCheckPdf(file);
+    const fileName = safeFileName(file.originalname);
+    const parsedTitle = title === undefined ? fileName.replace(/\.pdf$/i, '') : titleSchema.safeParse(title);
+    if (typeof parsedTitle !== 'string' && !parsedTitle.success) throw new ApiError(400, 'VALIDATION_ERROR', 'Invalid document title');
+    const safeTitle = typeof parsedTitle === 'string' ? parsedTitle.slice(0, 200) : parsedTitle.data;
+    const owner = new mongoose.Types.ObjectId(userId);
+    if (await DocumentVersion.exists({ userId: owner, fileHash, status: { $ne: 'failed' } })) {
+      throw new ApiError(409, 'DUPLICATE_DOCUMENT', 'This document is already in your library');
+    }
+    const [count, storage] = await Promise.all([
+      Document.countDocuments({ userId: owner, status: { $ne: 'failed' } }),
+      DocumentVersion.aggregate<{ total: number }>([
+        { $match: { userId: owner, status: { $ne: 'failed' } } },
+        { $group: { _id: null, total: { $sum: '$fileSize' } } },
+      ]),
+    ]);
+    if (count >= env.maxDocumentsPerUser || (storage[0]?.total ?? 0) + file.size > env.maxStorageBytesPerUser) {
+      throw new ApiError(429, 'DOCUMENT_QUOTA', 'Document or storage limit reached');
+    }
+    const document = await Document.create({
+      userId: owner, title: safeTitle, originalFileName: fileName, status: 'uploading',
+    });
+    const gridFsFileId = new mongoose.Types.ObjectId();
+    let version;
+    try {
+      version = await DocumentVersion.create({
+        userId: owner, documentId: document._id, versionNumber: 1,
+        originalFileName: fileName, mimeType: 'application/pdf', fileSize: file.size,
+        fileHash, gridFsFileId, status: 'uploading',
+      });
+      await Document.updateOne({ _id: document._id, userId: owner }, { latestVersionId: version._id });
+      await storePdf(file.path, gridFsFileId, fileName, {
+        userId, documentId: document.id as string, versionId: version.id as string,
+      });
+      await DocumentVersion.updateOne({ _id: version._id }, { status: 'pending' });
+      await Document.updateOne({ _id: document._id }, { status: 'pending' });
+      return { documentId: document.id as string, versionId: version.id as string, status: 'pending' as const };
+    } catch (error) {
+      if (!version) {
+        await Document.deleteOne({ _id: document._id });
+        if (error instanceof mongoose.mongo.MongoServerError && error.code === 11000) {
+          throw new ApiError(409, 'DUPLICATE_DOCUMENT', 'This document is already in your library');
+        }
+      } else {
+        await deleteStoredPdf(gridFsFileId).catch(() => {});
+        await DocumentVersion.updateOne({ _id: version._id }, {
+          status: 'failed', gridFsFileId: null, errorCode: 'STORAGE_FAILED', errorMessage: 'PDF storage failed', processingCompletedAt: new Date(),
+        });
+        await Document.updateOne({ _id: document._id }, { status: 'failed' });
+      }
+      throw error;
+    }
+  } finally {
+    await removeTemporaryUpload(file.path);
+  }
+}

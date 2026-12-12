@@ -5,6 +5,25 @@ const baseSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(5000),
   FRONTEND_URL: z.url().default('http://localhost:3000'),
+  MAX_UPLOAD_SIZE_MB: z.coerce.number().int().min(1).max(100).default(20),
+  MAX_PDF_PAGES: z.coerce.number().int().min(1).max(1000).default(500),
+  MAX_DOCUMENTS_PER_USER: z.coerce.number().int().min(1).max(1000).default(50),
+  MAX_STORAGE_MB_PER_USER: z.coerce.number().int().min(1).max(10_000).default(1000),
+  MAX_CONCURRENT_DOCUMENT_JOBS: z.coerce.number().int().min(1).max(8).default(2),
+  DOCUMENT_PROCESSING_TIMEOUT_MS: z.coerce.number().int().min(1000).max(600_000).default(120_000),
+  GRIDFS_BUCKET_NAME: z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/).default('documents'),
+  EMBEDDING_MODEL: z.literal('Xenova/all-MiniLM-L6-v2').default('Xenova/all-MiniLM-L6-v2'),
+  EMBEDDING_DIMENSIONS: z.coerce.number().int().min(384).max(384).default(384),
+  EMBEDDING_BATCH_SIZE: z.coerce.number().int().min(1).max(32).default(16),
+  EMBEDDING_CACHE_DIR: z.string().min(1).default('.cache/models'),
+  CHUNK_SIZE_TOKENS: z.coerce.number().int().min(32).max(254).default(200),
+  CHUNK_OVERLAP_TOKENS: z.coerce.number().int().min(0).max(100).default(40),
+  VECTOR_INDEX_NAME: z.string().regex(/^[a-z][a-z0-9_-]{0,79}$/).default('document_chunk_vector_index'),
+  VECTOR_SEARCH_TOP_K: z.coerce.number().int().min(1).max(20).default(8),
+  VECTOR_SEARCH_NUM_CANDIDATES: z.coerce.number().int().min(20).max(2000).default(160),
+  MAX_CONCURRENT_INDEXING_JOBS: z.coerce.number().int().min(1).max(2).default(1),
+  MAX_SEARCH_QUERY_LENGTH: z.coerce.number().int().min(100).max(5000).default(2000),
+  MAX_RETRIEVAL_CHUNKS: z.coerce.number().int().min(1).max(20).default(20),
 });
 
 const secretSchema = z.object({
@@ -28,11 +47,36 @@ function parseOrThrow<T>(schema: z.ZodType<T>, input: unknown): T {
 }
 
 const base = parseOrThrow(baseSchema, process.env);
+if (base.CHUNK_OVERLAP_TOKENS >= base.CHUNK_SIZE_TOKENS ||
+    base.VECTOR_SEARCH_NUM_CANDIDATES < base.MAX_RETRIEVAL_CHUNKS ||
+    base.VECTOR_SEARCH_NUM_CANDIDATES < base.VECTOR_SEARCH_TOP_K) {
+  throw new Error('Invalid server configuration: chunk overlap or vector candidate count');
+}
 
 export const env = {
   nodeEnv: base.NODE_ENV,
   port: base.PORT,
   frontendUrl: base.FRONTEND_URL,
+  maxUploadBytes: base.MAX_UPLOAD_SIZE_MB * 1024 * 1024,
+  maxPdfPages: base.MAX_PDF_PAGES,
+  maxDocumentsPerUser: base.MAX_DOCUMENTS_PER_USER,
+  maxStorageBytesPerUser: base.MAX_STORAGE_MB_PER_USER * 1024 * 1024,
+  maxConcurrentDocumentJobs: base.MAX_CONCURRENT_DOCUMENT_JOBS,
+  documentProcessingTimeoutMs: base.DOCUMENT_PROCESSING_TIMEOUT_MS,
+  gridFsBucketName: base.GRIDFS_BUCKET_NAME,
+  embeddingModel: base.EMBEDDING_MODEL,
+  embeddingModelRevision: '751bff37182d3f1213fa05d7196b954e230abad9',
+  embeddingDimensions: base.EMBEDDING_DIMENSIONS,
+  embeddingBatchSize: base.EMBEDDING_BATCH_SIZE,
+  embeddingCacheDir: base.EMBEDDING_CACHE_DIR,
+  chunkSizeTokens: base.CHUNK_SIZE_TOKENS,
+  chunkOverlapTokens: base.CHUNK_OVERLAP_TOKENS,
+  vectorIndexName: base.VECTOR_INDEX_NAME,
+  vectorSearchTopK: base.VECTOR_SEARCH_TOP_K,
+  vectorSearchNumCandidates: base.VECTOR_SEARCH_NUM_CANDIDATES,
+  maxConcurrentIndexingJobs: base.MAX_CONCURRENT_INDEXING_JOBS,
+  maxSearchQueryLength: base.MAX_SEARCH_QUERY_LENGTH,
+  maxRetrievalChunks: base.MAX_RETRIEVAL_CHUNKS,
 };
 
 export function getServerSecrets() {

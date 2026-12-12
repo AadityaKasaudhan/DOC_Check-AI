@@ -1,6 +1,6 @@
 # DocLens AI API — Postman guide
 
-Import the [DocLens AI Postman collection](postman/DocLens-AI.postman_collection.json) into Postman. It contains every implemented Phase 02 endpoint: health, readiness, register, login, current profile, and logout. PDF, document, chat, embedding, and RAG endpoints do not exist yet.
+Import the [DocLens AI Postman collection](postman/DocLens-AI.postman_collection.json) into Postman. It contains health, readiness, authentication, owner-scoped PDF management, indexing retry, and Phase 04 semantic source search. Groq/chat/answer-generation endpoints do not exist yet.
 
 ## Before sending requests
 
@@ -15,8 +15,11 @@ Import the [DocLens AI Postman collection](postman/DocLens-AI.postman_collection
 | `name` | `Demo User` | Test registration name. |
 | `email` | `demo@example.com` | Test account. Change it before repeating registration. |
 | `password` | Empty | Set a test-only password of at least 8 characters and at most 72 UTF-8 bytes. Do not export/share a collection with a real password saved. |
+| `documentId` | Empty | Copy from the `POST /api/documents` 202 response. |
+| `pageNumber` | `1` | Extracted original PDF page number to inspect. |
+| `page`, `limit` | `1`, `20` | Document-list pagination. |
 
-Postman does not automatically supply a browser `Origin`, so the collection explicitly adds `Origin: {{frontendOrigin}}` to POST requests. It also adds `Content-Type: application/json`. The API rejects state-changing authentication requests with missing or mismatched Origin (403).
+Postman does not automatically supply a browser `Origin`, so the collection explicitly adds `Origin: {{frontendOrigin}}` to POST requests. Auth POSTs use JSON; PDF upload uses multipart form-data, and Postman generates the multipart `Content-Type` boundary. The API rejects state-changing requests with missing or mismatched Origin (403).
 
 ## Suggested request sequence
 
@@ -27,6 +30,10 @@ Postman does not automatically supply a browser `Origin`, so the collection expl
 5. **Logout** — expect 200 and an expired session cookie.
 6. **Current profile** again — expect 401 if the cookie was cleared.
 7. **Login**, then **Current profile** — expect 200 for both.
+8. **Upload PDF** — select a local, text-based PDF in the `file` form-data field. Do not type a file path into the collection JSON. Expect 202; copy `data.documentId` to the collection variable.
+9. **Processing status** — poll through `extracted` and `indexing` until `ready` or `failed`. `ready` requires a queryable Atlas Vector Search index. On an indexing failure, configure the index and use **Retry indexing** (up to three attempts).
+10. **List my documents**, **Document details**, **Preview/Download original PDF**, and **Extracted page** — inspect only your own document. Set `pageNumber` from 1 to the reported page count.
+11. **Semantic search** — send a source query after at least one document is ready. Omitted or empty `documentIds` means all eligible owned active versions; a selected foreign/unavailable ID returns 404. The result contains source text, original page, document and diagnostic similarity score, never raw vectors or generated answers. A missing/unqueryable Atlas index returns 503.
 
 The session token is an HTTP-only cookie, **not** a bearer token. Do not add an Authorization header or copy the cookie manually. If Postman returns 401 after successful registration/login, inspect Postman's cookie jar for the `baseUrl` host and use the same host (for example, do not switch between `localhost` and `127.0.0.1`). In production, the cookie has the `Secure` attribute and requires HTTPS.
 
@@ -40,7 +47,15 @@ The session token is an HTTP-only cookie, **not** a bearer token. Do not add an 
 | POST | `/api/auth/login` | No | 200, public user + cookie | 400 validation, 401 invalid credentials, 403 origin, 429 rate limit |
 | GET | `/api/auth/me` | Cookie | 200, public user | 401 missing/invalid/expired session |
 | POST | `/api/auth/logout` | No | 200, cookie cleared | 403 origin |
+| POST | `/api/documents` | Cookie | 202, accepted upload | 400 invalid upload, 403 origin, 409 duplicate, 413 oversized, 415 unsupported PDF, 429 limit/quota |
+| GET | `/api/documents` | Cookie | 200, paginated owner list | 400 invalid pagination, 401 unauthenticated |
+| GET | `/api/documents/:documentId` | Cookie | 200, metadata/latest version | 404 foreign or missing document |
+| GET | `/api/documents/:documentId/status` | Cookie | 200, persisted processing status | 404 foreign or missing document |
+| GET | `/api/documents/:documentId/file` | Cookie | 200, private inline PDF; `?download=1` attachment | 404 foreign, failed, or missing file |
+| GET | `/api/documents/:documentId/pages/:pageNumber` | Cookie | 200, extracted text/tables/warnings | 404 foreign, invalid, or missing page |
+| POST | `/api/documents/:documentId/retry-indexing` | Cookie | 202, retry accepted | 403 origin; 404 foreign/ineligible/exhausted |
+| POST | `/api/retrieval/search` | Cookie | 200, ranked source passages | 400 invalid input; 401 auth; 404 scope; 429 rate; 503 model/index |
 
-Except `/api/health`, successful responses use `{ "success": true, "data": ... }`. Errors use `{ "success": false, "error": { "code": "...", "message": "..." } }`. Malformed JSON returns 400 (`INVALID_JSON`); a body over 32 KB returns 413 (`PAYLOAD_TOO_LARGE`); unknown routes return 404 (`NOT_FOUND`). Unexpected failures return a sanitized 500 (`INTERNAL_ERROR`). The auth rate limit is 20 attempts per 15 minutes per API instance; the general `/api` limit is 300 requests per 15 minutes. Limits are in-memory and reset when the API restarts.
+Except `/api/health`, successful responses use `{ "success": true, "data": ... }`. Errors use `{ "success": false, "error": { "code": "...", "message": "..." } }`. Malformed JSON returns 400 (`INVALID_JSON`); an oversized JSON body returns 413 (`PAYLOAD_TOO_LARGE`); unknown routes return 404 (`NOT_FOUND`). Unexpected failures return a sanitized 500 (`INTERNAL_ERROR`). The auth rate limit is 20 attempts per 15 minutes; document upload uses 40 attempts per 15 minutes; the general `/api` limit is 300 requests per 15 minutes. These limits are in-memory per API instance.
 
-The example IDs and timestamps in the collection are illustrative. Real values will differ. Never put MongoDB URIs, JWT secrets, or production user passwords in the collection.
+The example IDs and timestamps in the collection are illustrative. Real values will differ. Never put MongoDB URIs, JWT secrets, or production user passwords in the collection. A local MongoDB instance or `mongodb-memory-server` cannot perform Atlas Vector Search; see the [index setup guide](mongodb/README.md).

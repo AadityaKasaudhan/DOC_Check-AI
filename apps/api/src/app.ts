@@ -9,6 +9,8 @@ import { requireAllowedOrigin } from './middleware/origin.js';
 import { authRouter } from './routes/auth.js';
 import { healthRouter } from './routes/health.js';
 import { readyRouter } from './routes/ready.js';
+import { documentsRouter } from './routes/documents.js';
+import { retrievalRouter } from './routes/retrieval.js';
 
 export const app = express();
 
@@ -21,5 +23,7 @@ app.use('/api', rateLimit({ windowMs: 15 * 60_000, limit: 300, standardHeaders: 
 app.use('/api/health', healthRouter);
 app.use('/api/ready', readyRouter);
 app.use('/api/auth', requireAllowedOrigin, authRouter);
+app.use('/api/documents', requireAllowedOrigin, documentsRouter);
+app.use('/api/retrieval', requireAllowedOrigin, retrievalRouter);
 app.use(notFound);
 app.use(errorHandler);

@@ -1,0 +1,532 @@
+{
+  "info": {
+    "name": "DocLens AI — Phase 04 API",
+    "description": "Health, auth, document, indexing retry, and semantic source retrieval endpoints. Groq and AI-generated answers are not implemented. Configure private backend environment and a queryable Atlas Vector Search index for search.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "System",
+      "description": "Unauthenticated liveness and database readiness endpoints.",
+      "item": [
+        {
+          "name": "Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/health",
+            "description": "Liveness check. Compatible with Phase 01; intentionally uses a different response shape from the Phase 02 API envelope."
+          },
+          "response": [
+            {
+              "name": "OK",
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"status\": \"ok\",\n  \"message\": \"DocLens AI API is running\",\n  \"timestamp\": \"2026-12-11T00:00:00.000Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "Database readiness",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/ready",
+            "description": "Returns 200 only while the Mongoose connection is ready; returns 503 when unavailable."
+          },
+          "response": [
+            {
+              "name": "Ready",
+              "status": "Ready",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"status\": \"ready\"\n  }\n}"
+            },
+            {
+              "name": "Database unavailable",
+              "status": "Database unavailable",
+              "code": 503,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"SERVICE_UNAVAILABLE\",\n    \"message\": \"Database unavailable\"\n  }\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Authentication",
+      "description": "Run Register → Me → Logout → Login → Me. Postman must retain the HTTP-only doclens_session cookie in its cookie jar; do not copy it into an Authorization header. Set frontendOrigin to the API's FRONTEND_URL.",
+      "item": [
+        {
+          "name": "Register",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Origin",
+                "value": "{{frontendOrigin}}",
+                "description": "Required for state-changing auth requests."
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"{{name}}\",\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/api/auth/register",
+            "description": "Creates an account, hashes the password, and sets the HTTP-only session cookie. Name is trimmed; email is trimmed and lowercased. Password must be 8+ characters and at most 72 UTF-8 bytes. Extra fields are rejected. Change collection email before re-running registration."
+          },
+          "response": [
+            {
+              "name": "Created",
+              "status": "Created",
+              "code": 201,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"user\": {\n      \"id\": \"507f1f77bcf86cd799439011\",\n      \"name\": \"Demo User\",\n      \"email\": \"demo@example.com\",\n      \"createdAt\": \"2026-12-11T00:00:00.000Z\",\n      \"updatedAt\": \"2026-12-11T00:00:00.000Z\"\n    }\n  }\n}"
+            },
+            {
+              "name": "Duplicate email",
+              "status": "Duplicate email",
+              "code": 409,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"EMAIL_EXISTS\",\n    \"message\": \"Account already exists\"\n  }\n}"
+            },
+            {
+              "name": "Invalid request",
+              "status": "Invalid request",
+              "code": 400,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Invalid request data\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Current profile",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/auth/me",
+            "description": "Requires the doclens_session cookie issued by Register or Login. The authenticated user ID comes only from the verified token, never from request input."
+          },
+          "response": [
+            {
+              "name": "OK",
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"user\": {\n      \"id\": \"507f1f77bcf86cd799439011\",\n      \"name\": \"Demo User\",\n      \"email\": \"demo@example.com\",\n      \"createdAt\": \"2026-12-11T00:00:00.000Z\",\n      \"updatedAt\": \"2026-12-11T00:00:00.000Z\"\n    }\n  }\n}"
+            },
+            {
+              "name": "Unauthenticated",
+              "status": "Unauthenticated",
+              "code": 401,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"UNAUTHORIZED\",\n    \"message\": \"Authentication required\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Origin",
+                "value": "{{frontendOrigin}}",
+                "description": "Required for state-changing auth requests."
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/api/auth/logout",
+            "description": "Clears the session cookie using matching cookie attributes. Idempotent. A separately stolen JWT is not revoked until expiry."
+          },
+          "response": [
+            {
+              "name": "OK",
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"message\": \"Logged out\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Origin",
+                "value": "{{frontendOrigin}}",
+                "description": "Required for state-changing auth requests."
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/api/auth/login",
+            "description": "Signs in with email and password. Invalid credentials use a generic response. Sets the HTTP-only session cookie."
+          },
+          "response": [
+            {
+              "name": "OK",
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"user\": {\n      \"id\": \"507f1f77bcf86cd799439011\",\n      \"name\": \"Demo User\",\n      \"email\": \"demo@example.com\",\n      \"createdAt\": \"2026-12-11T00:00:00.000Z\",\n      \"updatedAt\": \"2026-12-11T00:00:00.000Z\"\n    }\n  }\n}"
+            },
+            {
+              "name": "Invalid credentials",
+              "status": "Invalid credentials",
+              "code": 401,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"INVALID_CREDENTIALS\",\n    \"message\": \"Invalid email or password\"\n  }\n}"
+            },
+            {
+              "name": "Invalid request",
+              "status": "Invalid request",
+              "code": 400,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Invalid request data\"\n  }\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Documents (Phases 03–04)",
+      "description": "All document routes require the doclens_session cookie from Register/Login. Upload is multipart/form-data and must include Origin. Use the documentId returned by Upload.",
+      "item": [
+        {
+          "name": "Upload PDF",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Origin",
+                "value": "{{frontendOrigin}}"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": []
+                },
+                {
+                  "key": "title",
+                  "value": "Quarterly Report",
+                  "type": "text"
+                }
+              ]
+            },
+            "url": "{{baseUrl}}/api/documents",
+            "description": "Select a local PDF in the file form-data field. Optional title is text. Accepts one PDF up to configured size; checks MIME, .pdf extension, PDF signature, owner quota, and SHA-256 duplicate. Returns pending, then poll Status. Postman may not auto-select a file path after import."
+          },
+          "response": [
+            {
+              "name": "Accepted",
+              "status": "Accepted",
+              "code": 202,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"documentId\": \"507f1f77bcf86cd799439011\",\n    \"versionId\": \"507f191e810c19729de860ea\",\n    \"status\": \"pending\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "List my documents",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/documents?page={{page}}&limit={{limit}}&sort=newest",
+            "description": "Owner-only paginated library. sort is newest or oldest. No other user's metadata is returned."
+          },
+          "response": [
+            {
+              "name": "OK",
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"documents\": [\n      {\n        \"id\": \"507f1f77bcf86cd799439011\",\n        \"title\": \"Quarterly Report\",\n        \"originalFileName\": \"report.pdf\",\n        \"status\": \"extracted\",\n        \"fileSize\": 12345,\n        \"pageCount\": 2,\n        \"latestVersionNumber\": 1,\n        \"warningCount\": 0,\n        \"createdAt\": \"2026-12-11T00:00:00.000Z\",\n        \"updatedAt\": \"2026-12-11T00:00:00.000Z\"\n      }\n    ],\n    \"pagination\": {\n      \"page\": 1,\n      \"limit\": 20,\n      \"total\": 1,\n      \"totalPages\": 1\n    }\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Document details",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/documents/{{documentId}}",
+            "description": "Owner-only metadata and latest-version processing details. Foreign or nonexistent IDs return 404."
+          },
+          "response": [
+            {
+              "name": "OK",
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"document\": {\n      \"id\": \"507f1f77bcf86cd799439011\",\n      \"title\": \"Quarterly Report\",\n      \"originalFileName\": \"report.pdf\",\n      \"status\": \"extracted\",\n      \"fileSize\": 12345,\n      \"pageCount\": 2,\n      \"latestVersionNumber\": 1,\n      \"warningCount\": 0,\n      \"createdAt\": \"2026-12-11T00:00:00.000Z\",\n      \"updatedAt\": \"2026-12-11T00:00:00.000Z\"\n    },\n    \"version\": {\n      \"id\": \"507f191e810c19729de860ea\",\n      \"versionNumber\": 1,\n      \"status\": \"extracted\",\n      \"pageCount\": 2,\n      \"pagesProcessed\": 2,\n      \"extractionMetadata\": {\n        \"warningCount\": 0,\n        \"totalCharacters\": 345\n      },\n      \"errorCode\": null,\n      \"errorMessage\": null,\n      \"processingStartedAt\": \"2026-12-11T00:00:01.000Z\",\n      \"processingCompletedAt\": \"2026-12-11T00:00:02.000Z\"\n    }\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Processing status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/documents/{{documentId}}/status",
+            "description": "Poll while pending/processing. Successful Phase 03 processing ends at extracted, not ready. No invented percentage."
+          },
+          "response": [
+            {
+              "name": "Extracted",
+              "status": "Extracted",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"documentId\": \"507f1f77bcf86cd799439011\",\n    \"versionId\": \"507f191e810c19729de860ea\",\n    \"status\": \"extracted\",\n    \"pagesProcessed\": 2,\n    \"totalPages\": 2,\n    \"errorCode\": null,\n    \"errorMessage\": null\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Preview original PDF",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/documents/{{documentId}}/file",
+            "description": "Streams the owner-only original as application/pdf with inline Content-Disposition and private no-store cache policy."
+          },
+          "response": []
+        },
+        {
+          "name": "Download original PDF",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/documents/{{documentId}}/file?download=1",
+            "description": "Streams the same owner-only original as an attachment. Failed extraction deletes the original file."
+          },
+          "response": []
+        },
+        {
+          "name": "Extracted page",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/documents/{{documentId}}/pages/{{pageNumber}}",
+            "description": "Returns one original page number, safely extracted text, reconstructed tables, and warnings. Foreign/nonexistent pages return 404."
+          },
+          "response": [
+            {
+              "name": "OK",
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"pageNumber\": 1,\n    \"text\": \"Quarterly report overview\",\n    \"characterCount\": 25,\n    \"hasTables\": false,\n    \"tables\": [],\n    \"extractionWarnings\": []\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Retry indexing",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Origin", "value": "{{frontendOrigin}}" }],
+            "url": "{{baseUrl}}/api/documents/{{documentId}}/retry-indexing",
+            "description": "Retries eligible failed indexing of an owned document while preserving its PDF/pages. Returns 202, or 404 when unavailable/not eligible. Maximum three attempts."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Retrieval (Phase 04)",
+      "description": "Cookie-authenticated source search. Requires a ready document and queryable Atlas Vector Search index.",
+      "item": [
+        {
+          "name": "Semantic search",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Origin", "value": "{{frontendOrigin}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"What is the annual leave policy?\",\n  \"documentIds\": [],\n  \"limit\": 8\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/retrieval/search",
+            "description": "Empty or omitted documentIds searches all owned ready active versions. Selected foreign/ineligible IDs return 404. Scores are ranking diagnostics, not answer confidence; embeddings are never returned."
+          },
+          "response": []
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:5000",
+      "type": "string"
+    },
+    {
+      "key": "frontendOrigin",
+      "value": "http://localhost:3000",
+      "type": "string"
+    },
+    {
+      "key": "name",
+      "value": "Demo User",
+      "type": "string"
+    },
+    {
+      "key": "email",
+      "value": "demo@example.com",
+      "type": "string"
+    },
+    {
+      "key": "password",
+      "value": "",
+      "type": "string",
+      "description": "Set a test-only password in Postman. Do not export or share collections containing secrets."
+    },
+    {
+      "key": "documentId",
+      "value": "",
+      "type": "string",
+      "description": "Set this from the Upload PDF response."
+    },
+    {
+      "key": "pageNumber",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "page",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "limit",
+      "value": "20",
+      "type": "string"
+    }
+  ]
+}
