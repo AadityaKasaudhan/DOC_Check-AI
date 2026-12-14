@@ -20,7 +20,7 @@ async function withOptionalTransaction<T>(operation: (session?: mongoose.ClientS
     const code = (error as { code?: number })?.code;
     const message = error instanceof Error ? error.message : '';
     if (env.nodeEnv !== 'production' &&
-        (code === 20 || /Transaction numbers are only allowed on a replica set/i.test(message))) {
+      (code === 20 || /Transaction numbers are only allowed on a replica set/i.test(message))) {
       return operation(undefined);
     }
     throw error;

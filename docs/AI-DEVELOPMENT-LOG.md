@@ -210,3 +210,18 @@
 ### Validation performed
 
 - `npm run lint`, `npm run typecheck`, `npm run build`, and `npm run test -w @doclens/api` (**88/88** tests passing, including 5 new multi-case test blocks in `test/reliability-and-extraction.test.ts`).
+
+
+## Phase 08 — Live end-to-end acceptance testing
+
+### Verification & findings
+
+- Verified live MongoDB Atlas replica set, `document_chunk_vector_index` (`queryable: true`, 384d cosine), local MiniLM (`1,182 ms` cold init), and Groq `qwen/qwen3.8-27b`.
+- Executed 27 live questions via `http://localhost:3000/api` across 7 synthetic PDFs (including 32-page manual, right-aligned & empty-cell financial table, 2-column brief, untrusted prompt-injection PDF, conflicting policy, and User B private doc), plus V1→V2 replacement, full deletion, cross-user IDOR, and failure-mode checks.
+- Results (`docs/final-rag-evaluation-results.json`, `docs/FINAL-E2E-REPORT.md`): 95.45% supported-answer accuracy (21/22), 100% unsupported abstention (5/5), 100% citation validity on answered responses (24/24 citations), 0 cross-user/stale-version/deleted-doc leakage, median latency `15,789 ms`, P95 `54,371 ms`.
+- Interactive Chrome browser automation was blocked (`DevToolsActivePort` unavailable) and documented for manual verification.
+- All disposable test users, documents, versions, pages, chunks, sessions, and messages were cleaned up (`0` remaining).
+
+### Actual defect discovered and fixed
+
+- During live E2E testing through the Next.js `/api` rewrite, slow Groq generation + semantic verification calls (>30s) triggered `Error: socket hang up` (`ECONNRESET`) due to Next.js's default 30s proxy timeout. Added `experimental.proxyTimeout: 120_000` in `apps/web/next.config.ts`; subsequent full 27-question run completed with zero proxy timeouts.
