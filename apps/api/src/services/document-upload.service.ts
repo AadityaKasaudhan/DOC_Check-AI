@@ -35,6 +35,22 @@ async function hashAndCheckPdf(file: Express.Multer.File): Promise<string> {
   return hash.digest('hex');
 }
 
+async function checkDuplicateAndQuota(owner: mongoose.Types.ObjectId, fileHash: string, fileSize: number, checkCount: boolean) {
+  if (await DocumentVersion.exists({ userId: owner, fileHash, status: { $in: ['uploading', 'pending', 'processing', 'extracted', 'indexing', 'ready'] } })) {
+    throw new ApiError(409, 'DUPLICATE_DOCUMENT', 'This document is already in your library');
+  }
+  const [count, storage] = await Promise.all([
+    checkCount ? Document.countDocuments({ userId: owner, status: { $nin: ['failed', 'deleting', 'superseded'] } }) : Promise.resolve(0),
+    DocumentVersion.aggregate<{ total: number }>([
+      { $match: { userId: owner, status: { $nin: ['failed', 'deleting', 'superseded'] } } },
+      { $group: { _id: null, total: { $sum: '$fileSize' } } },
+    ]),
+  ]);
+  if ((checkCount && count >= env.maxDocumentsPerUser) || (storage[0]?.total ?? 0) + fileSize > env.maxStorageBytesPerUser) {
+    throw new ApiError(429, 'DOCUMENT_QUOTA', 'Document or storage limit reached');
+  }
+}
+
 export async function acceptDocument(userId: string, file: Express.Multer.File | undefined, title: unknown) {
   if (!file) throw new ApiError(400, 'INVALID_UPLOAD', 'A PDF file is required');
   try {
@@ -44,19 +60,7 @@ export async function acceptDocument(userId: string, file: Express.Multer.File |
     if (typeof parsedTitle !== 'string' && !parsedTitle.success) throw new ApiError(400, 'VALIDATION_ERROR', 'Invalid document title');
     const safeTitle = typeof parsedTitle === 'string' ? parsedTitle.slice(0, 200) : parsedTitle.data;
     const owner = new mongoose.Types.ObjectId(userId);
-    if (await DocumentVersion.exists({ userId: owner, fileHash, status: { $ne: 'failed' } })) {
-      throw new ApiError(409, 'DUPLICATE_DOCUMENT', 'This document is already in your library');
-    }
-    const [count, storage] = await Promise.all([
-      Document.countDocuments({ userId: owner, status: { $ne: 'failed' } }),
-      DocumentVersion.aggregate<{ total: number }>([
-        { $match: { userId: owner, status: { $ne: 'failed' } } },
-        { $group: { _id: null, total: { $sum: '$fileSize' } } },
-      ]),
-    ]);
-    if (count >= env.maxDocumentsPerUser || (storage[0]?.total ?? 0) + file.size > env.maxStorageBytesPerUser) {
-      throw new ApiError(429, 'DOCUMENT_QUOTA', 'Document or storage limit reached');
-    }
+    await checkDuplicateAndQuota(owner, fileHash, file.size, true);
     const document = await Document.create({
       userId: owner, title: safeTitle, originalFileName: fileName, status: 'uploading',
     });
@@ -72,9 +76,9 @@ export async function acceptDocument(userId: string, file: Express.Multer.File |
       await storePdf(file.path, gridFsFileId, fileName, {
         userId, documentId: document.id as string, versionId: version.id as string,
       });
-      await DocumentVersion.updateOne({ _id: version._id }, { status: 'pending' });
-      await Document.updateOne({ _id: document._id }, { status: 'pending' });
-      return { documentId: document.id as string, versionId: version.id as string, status: 'pending' as const };
+      await DocumentVersion.updateOne({ _id: version._id, status: 'uploading' }, { status: 'pending' });
+      await Document.updateOne({ _id: document._id, status: { $ne: 'deleting' }, activeVersionId: null }, { status: 'pending' });
+      return { documentId: document.id as string, versionId: version.id as string, versionNumber: 1, status: 'pending' as const };
     } catch (error) {
       if (!version) {
         await Document.deleteOne({ _id: document._id });
@@ -83,10 +87,78 @@ export async function acceptDocument(userId: string, file: Express.Multer.File |
         }
       } else {
         await deleteStoredPdf(gridFsFileId).catch(() => {});
-        await DocumentVersion.updateOne({ _id: version._id }, {
+        await DocumentVersion.updateOne({ _id: version._id, status: { $ne: 'deleting' } }, {
           status: 'failed', gridFsFileId: null, errorCode: 'STORAGE_FAILED', errorMessage: 'PDF storage failed', processingCompletedAt: new Date(),
         });
-        await Document.updateOne({ _id: document._id }, { status: 'failed' });
+        await Document.updateOne({ _id: document._id, status: { $ne: 'deleting' }, activeVersionId: null }, { status: 'failed' });
+      }
+      throw error;
+    }
+  } finally {
+    await removeTemporaryUpload(file.path);
+  }
+}
+
+const inFlightStatuses = new Set(['uploading', 'pending', 'processing', 'extracted', 'indexing']);
+
+export async function replaceDocument(userId: string, documentIdText: string, file: Express.Multer.File | undefined, title: unknown) {
+  if (!file) throw new ApiError(400, 'INVALID_UPLOAD', 'A PDF file is required');
+  try {
+    const fileHash = await hashAndCheckPdf(file);
+    const fileName = safeFileName(file.originalname);
+    let nextTitle: string | undefined;
+    if (title !== undefined) {
+      const parsedTitle = titleSchema.safeParse(title);
+      if (!parsedTitle.success) throw new ApiError(400, 'VALIDATION_ERROR', 'Invalid document title');
+      nextTitle = parsedTitle.data;
+    }
+    const owner = new mongoose.Types.ObjectId(userId);
+    const documentId = new mongoose.Types.ObjectId(documentIdText);
+    await checkDuplicateAndQuota(owner, fileHash, file.size, false);
+
+    const existing = await Document.findOne({ _id: documentId, userId: owner, status: { $ne: 'deleting' } });
+    if (!existing) throw new ApiError(404, 'NOT_FOUND', 'Document not found');
+    const latest = existing.latestVersionId
+      ? await DocumentVersion.findOne({ _id: existing.latestVersionId, documentId, userId: owner })
+      : null;
+    if ((latest && inFlightStatuses.has(latest.status)) || (!existing.activeVersionId && inFlightStatuses.has(existing.status))) {
+      throw new ApiError(409, 'REPLACEMENT_IN_PROGRESS', 'Another version of this document is currently being processed.');
+    }
+
+    const nextVersionNumber = (latest?.versionNumber ?? 0) + 1;
+    const gridFsFileId = new mongoose.Types.ObjectId();
+    let version;
+    try {
+      version = await DocumentVersion.create({
+        userId: owner, documentId, versionNumber: nextVersionNumber,
+        originalFileName: fileName, mimeType: 'application/pdf', fileSize: file.size,
+        fileHash, gridFsFileId, status: 'uploading',
+      });
+      const reserved = await Document.updateOne(
+        { _id: documentId, userId: owner, latestVersionId: existing.latestVersionId, status: { $ne: 'deleting' } },
+        { $set: { latestVersionId: version._id, ...(nextTitle ? { title: nextTitle } : {}) } },
+      );
+      if (!reserved.modifiedCount) {
+        await DocumentVersion.deleteOne({ _id: version._id });
+        throw new ApiError(409, 'REPLACEMENT_IN_PROGRESS', 'Another version of this document is currently being processed.');
+      }
+      await storePdf(file.path, gridFsFileId, fileName, {
+        userId, documentId: documentIdText, versionId: version.id as string,
+      });
+      await DocumentVersion.updateOne({ _id: version._id, status: 'uploading' }, { status: 'pending' });
+      await Document.updateOne({ _id: documentId, status: { $ne: 'deleting' }, activeVersionId: null }, { status: 'pending' });
+      return { documentId: documentIdText, versionId: version.id as string, versionNumber: nextVersionNumber, status: 'pending' as const };
+    } catch (error) {
+      if (error instanceof mongoose.mongo.MongoServerError && error.code === 11000) {
+        if (version) await DocumentVersion.deleteOne({ _id: version._id }).catch(() => {});
+        throw new ApiError(409, 'REPLACEMENT_IN_PROGRESS', 'Another version of this document is currently being processed.');
+      }
+      if (version && !(error instanceof ApiError && error.code === 'REPLACEMENT_IN_PROGRESS')) {
+        await deleteStoredPdf(gridFsFileId).catch(() => {});
+        await DocumentVersion.updateOne({ _id: version._id, status: { $ne: 'deleting' } }, {
+          status: 'failed', gridFsFileId: null, errorCode: 'STORAGE_FAILED', errorMessage: 'PDF storage failed', processingCompletedAt: new Date(),
+        });
+        await Document.updateOne({ _id: documentId, status: { $ne: 'deleting' }, activeVersionId: null }, { status: 'failed' });
       }
       throw error;
     }

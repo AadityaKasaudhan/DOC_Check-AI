@@ -10,7 +10,8 @@
     "test": "npm run build && tsx --test test/*.test.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "vector:index:ensure": "tsx scripts/ensure-vector-index.ts"
+    "vector:index:ensure": "tsx scripts/ensure-vector-index.ts",
+    "evaluate:rag": "npm run build && tsx scripts/evaluate-rag.ts"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
@@ -20,6 +21,7 @@
     "dotenv": "^17.0.0",
     "express": "^5.0.0",
     "express-rate-limit": "^8.7.6",
+    "groq-sdk": "^1.6.0",
     "helmet": "^9.0.0",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.13.4",

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ApiClientError, authApi, documentsApi } from '@/lib/api';
 import type { PublicUser } from '@/types/auth';
@@ -9,6 +9,7 @@ import { DocumentUpload } from '@/components/documents/document-upload';
 import { DocumentList } from '@/components/documents/document-list';
 import { DocumentPreview } from '@/components/documents/document-preview';
 import { SemanticSearch } from '@/components/retrieval/semantic-search';
+import { ChatWorkspace } from '@/components/chat/chat-workspace';
 
 export default function DashboardPage() {
   const router = useRouter();
@@ -21,6 +22,21 @@ export default function DashboardPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<DocumentDetail | null>(null);
   const [libraryError, setLibraryError] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const [deletedEvent, setDeletedEvent] = useState<{ id: string; seq: number } | null>(null);
+  const [replacedEvent, setReplacedEvent] = useState<{ id: string; seq: number } | null>(null);
+  const redirectingRef = useRef(false);
+
+  const handleUnauthorized = useCallback(() => {
+    if (redirectingRef.current) return;
+    redirectingRef.current = true;
+    setUser(null);
+    setDocuments([]);
+    setSelectedId(null);
+    setDetail(null);
+    router.replace('/login');
+  }, [router]);
 
   const loadDocuments = useCallback(async (pageNumber: number) => {
     try {
@@ -29,17 +45,20 @@ export default function DashboardPage() {
       setTotalPages(result.pagination.totalPages);
       setLibraryError('');
     } catch (caught) {
-      if (caught instanceof ApiClientError && caught.status === 401) router.replace('/login');
+      if (caught instanceof ApiClientError && caught.status === 401) handleUnauthorized();
       else setLibraryError('Unable to load your documents. Please try again.');
     }
-  }, [router]);
+  }, [handleUnauthorized]);
 
   const selectDocument = useCallback(async (id: string) => {
-    setSelectedId(id); setDetail(null);
+    setSelectedId(id); setDetail(null); setDeleteError('');
     try {
       setDetail(await documentsApi.detail(id));
-    } catch { setLibraryError('Unable to load this document.'); }
-  }, []);
+    } catch (caught) {
+      if (caught instanceof ApiClientError && caught.status === 401) handleUnauthorized();
+      else setLibraryError('Unable to load this document.');
+    }
+  }, [handleUnauthorized]);
 
   useEffect(() => {
     let active = true;
@@ -58,7 +77,8 @@ export default function DashboardPage() {
   }, [user, page, loadDocuments]);
 
   useEffect(() => {
-    if (!user || !documents.some((document) => ['uploading', 'pending', 'processing', 'extracted', 'indexing'].includes(document.status))) return;
+    const inFlight = ['uploading', 'pending', 'processing', 'extracted', 'indexing'];
+    if (!user || !documents.some((document) => inFlight.includes(document.status) || (document.latestVersionStatus ? inFlight.includes(document.latestVersionStatus) : false))) return;
     const interval = setInterval(() => {
       void loadDocuments(page);
       if (selectedId) {
@@ -67,6 +87,9 @@ export default function DashboardPage() {
               status.pagesProcessed !== detail?.version.pagesProcessed ||
               status.embeddedChunkCount !== detail?.version.embeddedChunkCount ||
               status.chunkCount !== detail?.version.chunkCount) {
+            if (status.status === 'ready' && detail?.version.status !== 'ready') {
+              setReplacedEvent((prev) => ({ id: selectedId, seq: (prev?.seq ?? 0) + 1 }));
+            }
             void documentsApi.detail(selectedId).then(setDetail).catch(() => {});
           }
         }).catch(() => {});
@@ -88,7 +111,25 @@ export default function DashboardPage() {
       await documentsApi.retryIndexing(selectedId);
       await Promise.all([loadDocuments(page), selectDocument(selectedId)]);
     } catch (caught) {
-      setLibraryError(caught instanceof Error ? caught.message : 'Unable to retry indexing.');
+      if (caught instanceof ApiClientError && caught.status === 401) handleUnauthorized();
+      else setLibraryError(caught instanceof Error ? caught.message : 'Unable to retry indexing.');
+    }
+  }
+
+  async function deleteSelected() {
+    if (!selectedId || deleting) return;
+    const targetId = selectedId;
+    setDeleting(true); setDeleteError('');
+    try {
+      await documentsApi.delete(targetId);
+      setSelectedId(null); setDetail(null);
+      setDeletedEvent((prev) => ({ id: targetId, seq: (prev?.seq ?? 0) + 1 }));
+      await loadDocuments(page);
+    } catch (caught) {
+      if (caught instanceof ApiClientError && caught.status === 401) handleUnauthorized();
+      else setDeleteError(caught instanceof Error ? caught.message : 'Unable to delete document.');
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -109,22 +150,17 @@ export default function DashboardPage() {
 
   return (
     <main className="min-h-screen bg-slate-950 px-4 py-6 text-slate-50 sm:px-8">
-      <div className="mx-auto max-w-7xl">
+      <div className="mx-auto max-w-[1600px]">
         <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-6">
           <span className="text-lg font-bold tracking-wide text-cyan-300">DocLens AI</span>
           <div className="flex items-center gap-4"><span className="text-sm text-slate-300">{user.name}</span><button onClick={logout} className="rounded-lg border border-slate-700 px-4 py-2 text-sm hover:border-cyan-400">Log out</button></div>
         </header>
-        <section className="py-8"><h1 className="text-3xl font-semibold">Your document workspace</h1><p className="mt-2 text-slate-400">Upload PDFs, review extracted pages, and prepare for citation-driven search.</p></section>
+        <section className="py-8"><h1 className="text-3xl font-semibold">Your document workspace</h1><p className="mt-2 text-slate-400">Upload. Ask. Understand. Verify.</p></section>
         {error && <p role="alert" className="mb-5 text-red-300">{error}</p>}
-        <div className="grid gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
-          <aside><DocumentUpload onUploaded={uploaded} />{libraryError && <p role="alert" className="mt-4 text-sm text-red-300">{libraryError}</p>}<DocumentList documents={documents} selectedId={selectedId} onSelect={(id) => void selectDocument(id)} page={page} totalPages={totalPages} onPageChange={setPage} /></aside>
-          <div className="space-y-6">
-            <section className="min-h-96 rounded-2xl border border-slate-800 bg-slate-900/50 p-6">
-              {selectedId && !detail ? <p className="text-slate-400">Loading document…</p> : detail ? <DocumentPreview detail={detail} onRetry={() => void retrySelected()} /> : <div className="flex min-h-80 items-center justify-center text-center text-slate-400">Select a document to preview its PDF and extracted pages.</div>}
-            </section>
-            <SemanticSearch documents={documents} />
-          </div>
-        </div>
+        <ChatWorkspace userId={user.id} documents={documents} deletedEvent={deletedEvent} replacedEvent={replacedEvent} onUnauthorized={handleUnauthorized}
+          library={<><DocumentUpload onUploaded={uploaded} />{libraryError && <p role="alert" className="mt-4 text-sm text-red-300">{libraryError}</p>}<DocumentList documents={documents} selectedId={selectedId} onSelect={(id) => void selectDocument(id)} page={page} totalPages={totalPages} onPageChange={setPage} /></>}
+          preview={selectedId && !detail ? <p className="text-slate-400">Loading document…</p> : detail ? <DocumentPreview key={detail.document.id} detail={detail} onRetry={() => void retrySelected()} onDelete={deleteSelected} deleting={deleting} deleteError={deleteError} onReplaced={() => { void loadDocuments(page); if (selectedId) void selectDocument(selectedId); }} onUnauthorized={handleUnauthorized} /> : <p className="py-12 text-center text-sm text-slate-400">Choose a citation or a document to inspect its source.</p>} />
+        <details className="mt-6"><summary className="cursor-pointer text-sm text-slate-400">Inspect semantic search results</summary><div className="mt-3"><SemanticSearch documents={documents} /></div></details>
       </div>
     </main>
   );

@@ -5,6 +5,7 @@ import type { DocumentSummary } from '@/types/document';
 const labels: Record<DocumentSummary['status'], string> = {
   uploading: 'Uploading', pending: 'Pending', processing: 'Processing',
   extracted: 'Text extracted', indexing: 'Generating embeddings / indexing', ready: 'Ready to search', failed: 'Failed',
+  deleting: 'Deleting', superseded: 'Superseded',
 };
 
 export function DocumentList({ documents, selectedId, onSelect, page, totalPages, onPageChange }: {
@@ -26,8 +27,10 @@ export function DocumentList({ documents, selectedId, onSelect, page, totalPages
           <span className={document.status === 'failed' ? 'text-red-300' : document.status === 'extracted' ? 'text-emerald-300' : 'text-cyan-300'}>{labels[document.status]}</span>
           <span>{new Date(document.createdAt).toLocaleDateString()}</span>
         </span>
-        <span className="mt-2 block text-xs text-slate-500">{document.fileSize === null ? '—' : `${(document.fileSize / 1024 / 1024).toFixed(2)} MB`} · {document.pageCount === null ? 'Pages pending' : `${document.pageCount} pages`} · v{document.latestVersionNumber ?? 1}</span>
-        {document.status === 'indexing' && <span className="mt-1 block text-xs text-cyan-300">{document.embeddedChunkCount} / {document.chunkCount || '?'} chunks embedded</span>}
+        <span className="mt-2 block text-xs text-slate-500">
+          {document.fileSize === null ? '—' : `${(document.fileSize / 1024 / 1024).toFixed(2)} MB`} · {document.pageCount === null ? 'Pages pending' : `${document.pageCount} pages`} · {document.activeVersionNumber && document.latestVersionNumber && document.activeVersionNumber !== document.latestVersionNumber ? `v${document.activeVersionNumber} active · v${document.latestVersionNumber} ${labels[document.latestVersionStatus ?? document.status].toLowerCase()}` : `v${document.latestVersionNumber ?? 1}`}
+        </span>
+        {(document.status === 'indexing' || document.latestVersionStatus === 'indexing') && <span className="mt-1 block text-xs text-cyan-300">{document.embeddedChunkCount} / {document.chunkCount || '?'} chunks embedded</span>}
       </button>)}
     </div>
     {totalPages > 1 && <div className="mt-4 flex items-center justify-between text-sm text-slate-300">

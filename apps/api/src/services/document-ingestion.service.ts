@@ -7,6 +7,7 @@ import { DocumentVersion, type DocumentVersionRecord } from '../models/document-
 import type { ExtractedPage } from './pdf-extraction.service.js';
 import { deleteStoredPdf, readPdfBuffer } from './file-storage.service.js';
 import { processNextIndexing, recoverInterruptedIndexing } from './document-indexing.service.js';
+import { recoverInterruptedDeletions } from './document-lifecycle.service.js';
 import { stopEmbeddingWorker } from './embedding.service.js';
 
 const failureMessages: Record<string, string> = {
@@ -31,11 +32,11 @@ async function failVersion(version: Version, code: string): Promise<void> {
   const safeCode = code in failureMessages ? code : 'INVALID_PDF';
   await DocumentPage.deleteMany({ versionId: version._id, userId: version.userId });
   if (version.gridFsFileId) await deleteStoredPdf(version.gridFsFileId).catch(() => {});
-  await DocumentVersion.updateOne({ _id: version._id }, {
+  await DocumentVersion.updateOne({ _id: version._id, status: { $ne: 'deleting' } }, {
     status: 'failed', gridFsFileId: null, errorCode: safeCode,
     errorMessage: failureMessages[safeCode], processingCompletedAt: new Date(),
   });
-  await Document.updateOne({ _id: version.documentId, userId: version.userId }, { status: 'failed' });
+  await Document.updateOne({ _id: version.documentId, userId: version.userId, status: { $ne: 'deleting' }, activeVersionId: null }, { status: 'failed' });
 }
 
 async function extractInWorker(version: Version): Promise<{ pageCount: number; totalCharacters: number; warningCount: number }> {
@@ -65,10 +66,15 @@ async function extractInWorker(version: Version): Promise<{ pageCount: number; t
         } else if (message.type === 'page') {
           writeQueue = writeQueue.then(async () => {
             if (writeError) return;
+            if (!await DocumentVersion.exists({ _id: version._id, status: 'processing' })) {
+              writeError = new Error('VERSION_ABORTED');
+              void worker.terminate();
+              return;
+            }
             await DocumentPage.create({
               userId: version.userId, documentId: version.documentId, versionId: version._id, ...message.page,
             });
-            await DocumentVersion.updateOne({ _id: version._id }, { $inc: { pagesProcessed: 1 } });
+            await DocumentVersion.updateOne({ _id: version._id, status: 'processing' }, { $inc: { pagesProcessed: 1 } });
           }).catch((error: unknown) => { writeError = error; });
         } else if (message.type === 'done') {
           receivedDone = true;
@@ -99,17 +105,21 @@ export async function processNextDocument(): Promise<boolean> {
     { sort: { createdAt: 1 }, returnDocument: 'after' },
   );
   if (!version) return false;
-  await Document.updateOne({ _id: version.documentId, userId: version.userId }, { status: 'processing' });
+  await Document.updateOne({ _id: version.documentId, userId: version.userId, status: { $ne: 'deleting' }, activeVersionId: null }, { status: 'processing' });
   try {
     const summary = await extractInWorker(version);
     const count = await DocumentPage.countDocuments({ versionId: version._id, userId: version.userId });
     if (count !== summary.pageCount) throw new Error('INVALID_PDF');
-    await DocumentVersion.updateOne({ _id: version._id, status: 'processing' }, {
+    const updated = await DocumentVersion.updateOne({ _id: version._id, status: 'processing' }, {
       status: 'extracted', pageCount: summary.pageCount,
       extractionMetadata: { totalCharacters: summary.totalCharacters, warningCount: summary.warningCount },
       processingCompletedAt: new Date(),
     });
-    await Document.updateOne({ _id: version.documentId, userId: version.userId }, { status: 'extracted' });
+    if (!updated.modifiedCount) {
+      await DocumentPage.deleteMany({ versionId: version._id, userId: version.userId });
+      return true;
+    }
+    await Document.updateOne({ _id: version.documentId, userId: version.userId, status: { $ne: 'deleting' }, activeVersionId: null }, { status: 'extracted' });
   } catch (error) {
     await failVersion(version, error instanceof Error ? error.message : 'INVALID_PDF');
   }
@@ -175,6 +185,7 @@ export function startDocumentProcessor(): () => Promise<void> {
   const recover = async () => {
     await recoverInterruptedDocuments();
     await recoverInterruptedIndexing();
+    await recoverInterruptedDeletions();
     pump();
   };
   const interval = setInterval(() => { void recover().catch(() => {}); }, 5000);

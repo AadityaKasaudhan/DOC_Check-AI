@@ -1,4 +1,4 @@
-export type DocumentStatus = 'uploading' | 'pending' | 'processing' | 'extracted' | 'indexing' | 'ready' | 'failed';
+export type DocumentStatus = 'uploading' | 'pending' | 'processing' | 'extracted' | 'indexing' | 'ready' | 'failed' | 'deleting' | 'superseded';
 
 export interface DocumentSummary {
   id: string;
@@ -7,7 +7,10 @@ export interface DocumentSummary {
   status: DocumentStatus;
   fileSize: number | null;
   pageCount: number | null;
+  activeVersionId?: string | null;
+  activeVersionNumber?: number | null;
   latestVersionNumber: number | null;
+  latestVersionStatus?: DocumentStatus | null;
   warningCount: number;
   chunkCount: number;
   embeddedChunkCount: number;

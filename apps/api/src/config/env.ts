@@ -5,6 +5,7 @@ const baseSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(5000),
   FRONTEND_URL: z.url().default('http://localhost:3000'),
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
   MAX_UPLOAD_SIZE_MB: z.coerce.number().int().min(1).max(100).default(20),
   MAX_PDF_PAGES: z.coerce.number().int().min(1).max(1000).default(500),
   MAX_DOCUMENTS_PER_USER: z.coerce.number().int().min(1).max(1000).default(50),
@@ -24,6 +25,18 @@ const baseSchema = z.object({
   MAX_CONCURRENT_INDEXING_JOBS: z.coerce.number().int().min(1).max(2).default(1),
   MAX_SEARCH_QUERY_LENGTH: z.coerce.number().int().min(100).max(5000).default(2000),
   MAX_RETRIEVAL_CHUNKS: z.coerce.number().int().min(1).max(20).default(20),
+  GROQ_MODEL: z.string().trim().max(100).default(''),
+  GROQ_TEMPERATURE: z.coerce.number().min(0).max(1).default(0.1),
+  GROQ_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(256).max(8192).default(2048),
+  GROQ_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(30000),
+  GROQ_MAX_RETRIES: z.coerce.number().int().min(0).max(2).default(2),
+  GROQ_MAX_CONCURRENT_REQUESTS: z.coerce.number().int().min(1).max(10).default(2),
+  RAG_TOP_K: z.coerce.number().int().min(1).max(20).default(8),
+  RAG_MAX_CONTEXT_TOKENS: z.coerce.number().int().min(1000).max(12000).default(6000),
+  RAG_MAX_QUESTION_LENGTH: z.coerce.number().int().min(100).max(2000).default(2000),
+  RAG_MAX_HISTORY_MESSAGES: z.coerce.number().int().min(0).max(10).default(6),
+  RAG_MAX_SELECTED_DOCUMENTS: z.coerce.number().int().min(1).max(20).default(20),
+  CHAT_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(60).default(10),
 });
 
 const secretSchema = z.object({
@@ -57,6 +70,7 @@ export const env = {
   nodeEnv: base.NODE_ENV,
   port: base.PORT,
   frontendUrl: base.FRONTEND_URL,
+  trustProxyHops: base.TRUST_PROXY_HOPS,
   maxUploadBytes: base.MAX_UPLOAD_SIZE_MB * 1024 * 1024,
   maxPdfPages: base.MAX_PDF_PAGES,
   maxDocumentsPerUser: base.MAX_DOCUMENTS_PER_USER,
@@ -77,7 +91,26 @@ export const env = {
   maxConcurrentIndexingJobs: base.MAX_CONCURRENT_INDEXING_JOBS,
   maxSearchQueryLength: base.MAX_SEARCH_QUERY_LENGTH,
   maxRetrievalChunks: base.MAX_RETRIEVAL_CHUNKS,
+  groqModel: base.GROQ_MODEL,
+  groqTemperature: base.GROQ_TEMPERATURE,
+  groqMaxOutputTokens: base.GROQ_MAX_OUTPUT_TOKENS,
+  groqTimeoutMs: base.GROQ_TIMEOUT_MS,
+  groqMaxRetries: base.GROQ_MAX_RETRIES,
+  groqMaxConcurrentRequests: base.GROQ_MAX_CONCURRENT_REQUESTS,
+  ragTopK: base.RAG_TOP_K,
+  ragMaxContextTokens: base.RAG_MAX_CONTEXT_TOKENS,
+  ragMaxQuestionLength: base.RAG_MAX_QUESTION_LENGTH,
+  ragMaxHistoryMessages: base.RAG_MAX_HISTORY_MESSAGES,
+  ragMaxSelectedDocuments: base.RAG_MAX_SELECTED_DOCUMENTS,
+  chatRateLimitPerMinute: base.CHAT_RATE_LIMIT_PER_MINUTE,
 };
+
+export function getGroqKey(): string | null {
+  const key = process.env.GROQ_API_KEY?.trim();
+  if (!key) return null;
+  if (key.length < 20 || key.length > 256 || /\s/.test(key)) throw new Error('Invalid server configuration: GROQ_API_KEY');
+  return key;
+}
 
 export function getServerSecrets() {
   const parsed = parseOrThrow(secretSchema, process.env);

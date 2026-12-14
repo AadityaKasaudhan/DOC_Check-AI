@@ -11,8 +11,9 @@ export interface SearchInput { query: string; documentIds?: string[]; limit: num
 
 export async function retrieve(userIdText: string, input: SearchInput) {
   const userId = new mongoose.Types.ObjectId(userIdText);
-  const selected = input.documentIds?.length ? input.documentIds.map((id) => new mongoose.Types.ObjectId(id)) : undefined;
-  const documents = await Document.find({ userId, ...(selected ? { _id: { $in: selected } } : {}),
+  if (input.documentIds && input.documentIds.length === 0) return { query: input.query, results: [] };
+  const selected = input.documentIds ? input.documentIds.map((id) => new mongoose.Types.ObjectId(id)) : undefined;
+  const documents = await Document.find({ userId, status: 'ready', ...(selected ? { _id: { $in: selected } } : {}),
     activeVersionId: { $ne: null } });
   if (selected && (documents.length !== selected.length || new Set(input.documentIds).size !== selected.length)) {
     throw new ApiError(404, 'NOT_FOUND', 'Document scope unavailable');

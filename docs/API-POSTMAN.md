@@ -1,6 +1,6 @@
 # DocLens AI API — Postman guide
 
-Import the [DocLens AI Postman collection](postman/DocLens-AI.postman_collection.json) into Postman. It contains health, readiness, authentication, owner-scoped PDF management, indexing retry, and Phase 04 semantic source search. Groq/chat/answer-generation endpoints do not exist yet.
+Import the [DocLens AI Postman collection](postman/DocLens-AI.postman_collection.json) into Postman. It contains health, readiness, authentication, owner-scoped PDF management, indexing retry, semantic search, and Phase 05 grounded chat. Configure the private Groq key/model for generated answers; no credentials belong in the collection.
 
 ## Before sending requests
 
@@ -18,6 +18,10 @@ Import the [DocLens AI Postman collection](postman/DocLens-AI.postman_collection
 | `documentId` | Empty | Copy from the `POST /api/documents` 202 response. |
 | `pageNumber` | `1` | Extracted original PDF page number to inspect. |
 | `page`, `limit` | `1`, `20` | Document-list pagination. |
+| `sessionId`, `messageId` | Empty | Saved automatically from chat creation/answer responses. |
+| `citationId` | `S1` | Saved from the first verified citation when present. |
+| `question` | Example leave question | Change for each new question. |
+| `requestId` | Empty | Generated once before asking; keep it for retries, clear it before a different question. |
 
 Postman does not automatically supply a browser `Origin`, so the collection explicitly adds `Origin: {{frontendOrigin}}` to POST requests. Auth POSTs use JSON; PDF upload uses multipart form-data, and Postman generates the multipart `Content-Type` boundary. The API rejects state-changing requests with missing or mismatched Origin (403).
 
@@ -39,6 +43,26 @@ The session token is an HTTP-only cookie, **not** a bearer token. Do not add an 
 
 ## Endpoints
 
+### Grounded chat workflow
+
+After login and a ready PDF: **Chat availability → Create conversation → Ask grounded question → Conversation messages → Open verified citation**. The source response's `fileUrl` is relative to `baseUrl`; it includes an active version ID and original PDF page fragment. The cookie is required to retrieve it. Do not replace a returned version ID with a stale one.
+
+Use **Update document scope** to select one or multiple owned ready documents; the sample uses `documentId`. For all documents, set `scopeMode` to `all` and `selectedDocumentIds` to `[]`. Scope changes make old context unavailable. **Rename conversation** and **Delete conversation** are owner-only; deleting a chat never deletes PDFs.
+
+Unsupported questions are HTTP 200 with `answerStatus: insufficient_evidence`. Failed validation never exposes raw model output. Provider errors use sanitized 429/502/503/504 errors; rate limits are 10 questions/user/minute by default, in addition to the general API limit. Questions, bounded history and selected excerpts are sent to Groq. Do not use real private documents for shared evaluation without authorization.
+
+| Method | Chat path | Result |
+| --- | --- | --- |
+| GET | `/api/chat/availability` | Independent provider availability |
+| POST / GET | `/api/chat/sessions` | Create (201) / list (200), owner-scoped |
+| GET / PATCH / DELETE | `/api/chat/sessions/:sessionId` | Read, rename/scope update, or delete |
+| GET / POST | `/api/chat/sessions/:sessionId/messages` | Paginated, source-validated history / question and validated answer |
+| GET | `/api/chat/sessions/:sessionId/messages/:messageId/citations/:citationId` | Revalidated citation with private PDF link |
+
+All chat endpoints require authentication. POST/PATCH/DELETE require `Origin`; the collection adds it. A foreign session, message, citation or selected document returns 404. A reused request ID with a different question/scope returns 409; another in-flight turn also returns 409. Pagination accepts `page` and `limit` up to 50 items.
+
+### Existing core endpoints
+
 | Method | Path | Auth | Success | Common errors |
 | --- | --- | --- | --- | --- |
 | GET | `/api/health` | No | 200, Phase 01 liveness JSON | 429 general rate limit |
@@ -54,6 +78,8 @@ The session token is an HTTP-only cookie, **not** a bearer token. Do not add an 
 | GET | `/api/documents/:documentId/file` | Cookie | 200, private inline PDF; `?download=1` attachment | 404 foreign, failed, or missing file |
 | GET | `/api/documents/:documentId/pages/:pageNumber` | Cookie | 200, extracted text/tables/warnings | 404 foreign, invalid, or missing page |
 | POST | `/api/documents/:documentId/retry-indexing` | Cookie | 202, retry accepted | 403 origin; 404 foreign/ineligible/exhausted |
+| POST | `/api/documents/:documentId/versions` | Cookie | 202, replacement accepted | 403 origin; 404 foreign/missing; 409 in-flight/duplicate; 413/415/429 |
+| DELETE | `/api/documents/:documentId` | Cookie | 200, document deleted | 403 origin; 404 foreign/missing; 500 incomplete cleanup |
 | POST | `/api/retrieval/search` | Cookie | 200, ranked source passages | 400 invalid input; 401 auth; 404 scope; 429 rate; 503 model/index |
 
 Except `/api/health`, successful responses use `{ "success": true, "data": ... }`. Errors use `{ "success": false, "error": { "code": "...", "message": "..." } }`. Malformed JSON returns 400 (`INVALID_JSON`); an oversized JSON body returns 413 (`PAYLOAD_TOO_LARGE`); unknown routes return 404 (`NOT_FOUND`). Unexpected failures return a sanitized 500 (`INTERNAL_ERROR`). The auth rate limit is 20 attempts per 15 minutes; document upload uses 40 attempts per 15 minutes; the general `/api` limit is 300 requests per 15 minutes. These limits are in-memory per API instance.

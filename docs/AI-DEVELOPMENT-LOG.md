@@ -155,3 +155,58 @@
 - **Actual mistakes and correction:** The temporary verification harness initially threw a `TypeError` while comparing Atlas candidate IDs and then waited on a deliberately partial synthetic version during cleanup. The interrupted run's two synthetic users and three fixture documents were identified and removed by exact run ID. The harness ID comparison and fixture cleanup were corrected, then the failed/partial/inactive checks all passed. This was a verification-harness defect, not an application-code defect; no Phase 04 implementation files were changed for it.
 - **Limitations:** The unsupported CEO-address query returned unrelated ranked passages because the retrieval-only endpoint has no calibrated abstention threshold. The six-query synthetic corpus does not establish production-wide retrieval quality. OCR, Groq answer generation, and a serverless-safe persistent worker remain outside Phase 04.
 - **Final validation after cleanup:** An initial `npm run lint` failed only because temporary verification scripts were still in the API scripts directory and were linted as project code. The temporary scripts and PDF/Chrome cache were removed. The subsequent `npm run lint`, `npm run build`, and `npm run typecheck` passed for both workspaces; `npm run test -w @doclens/api` passed **33/33** tests. `git diff --check` and `git diff --cached --check` found no whitespace errors. The private API `.env` is ignored by Git. No commit or push was made.
+
+
+## Phase 06A — Complete document deletion
+
+### Implementation decisions
+
+- Added `status: 'deleting'` to `documentStatuses` and `deletionStartedAt` to `Document` so deletion acts as an atomic lifecycle fence across retrieval, workers, and chat.
+- `DELETE /api/documents/:documentId` runs a MongoDB transaction to fence the document/versions (`chatReadFence` + `status: 'deleting'`), pull the document from `ChatSession.selectedDocumentIds` without broadening `scopeMode: 'selected'` to `'all'`, and physically redact affected `ChatMessage` assistant answers and citations in MongoDB.
+- Physical cleanup (`GridFS` files/chunks across all versions, `DocumentChunk`, `DocumentPage`, `DocumentVersion`, `Document`) runs after the transaction; failures leave the document inaccessible in `deleting` state and are recovered by `recoverInterruptedDeletions()` or a retried `DELETE`.
+- Added `Delete` button with inline confirmation dialog in `DocumentPreview` and synchronized `ChatWorkspace` scope/messages on deletion.
+
+### Validation performed
+
+- `npm run lint`, `npm run typecheck`, and `npm run build` passed for both workspaces.
+- `npm run test -w @doclens/api` passed **78/78** tests (71 existing + 7 new test blocks in `test/document-deletion.test.ts` covering all 24 deletion, security, quota, chat-redaction, race-condition, and partial-failure recovery scenarios).
+
+### Actual mistakes and corrections
+
+- While auditing `retrieval.service.ts` for scope-narrowing, caught that `input.documentIds?.length ? ... : undefined` would treat an empty `[]` (after deleting the only selected document) as `undefined` (all documents); fixed to return empty results when `input.documentIds` is an empty array.
+- Initial `ChatWorkspace` `useEffect` for `deletedEvent` called `setSelected` synchronously in the effect body, which failed Next.js ESLint `react-hooks/set-state-in-effect`. Deferred the state update via `Promise.resolve().then(...)` with a cleanup guard; lint passed.
+
+
+## Phase 06B — Document replacement and version management
+
+### Implementation decisions
+
+- Implemented `POST /api/documents/:documentId/versions` in `routes/documents.ts` and `replaceDocument` in `document-upload.service.ts` with atomic `latestVersionId` reservation and `409 REPLACEMENT_IN_PROGRESS` conflict protection.
+- Kept `Document.activeVersionId` and `Document.status: 'ready'` on the previous version until the replacement version completes extraction, embedding, and Atlas visibility, preventing downtime or failed-replacement breakage.
+- Implemented atomic activation in `document-indexing.service.ts` (using `withOptionalTransaction` for full ACID transactions on Atlas/replica sets while preserving compatibility with standalone `MongoMemoryServer` in `rag.test.ts`), transitioning the old version to `'superseded'`, incrementing `chatReadFence`, redacting superseded assistant answers, and preserving `ChatSession.selectedDocumentIds`.
+- Retained minimal `'superseded'` `DocumentVersion` metadata for auditability while purging superseded chunks, pages, and GridFS binaries via `cleanupSupersededVersion()` and `recoverInterruptedDeletions()`.
+
+### Validation performed
+
+- `npm run lint`, `npm run typecheck`, `npm run build`, and `npm run test -w @doclens/api` (**83/83** tests passing, including 5 new multi-scenario test blocks in `test/document-replacement.test.ts`).
+
+### Actual mistakes and corrections
+
+- Initial `withOptionalTransaction` implementation assigned `previousActiveVersionId` inside the async callback, causing TypeScript `tsc --noEmit` to narrow the outer variable to `null`; fixed by returning `prevId` from `withOptionalTransaction`.
+- Initial `document-replacement.test.ts` generated two separate PDFs with `pdf-lib` for the duplicate-hash test, which differed in embedded creation timestamps; fixed by reusing the exact V1 byte buffer. Also aligned `db.collection` mocking with `rag.test.ts` so `listSearchIndexes` returns the mocked collection consistently.
+
+
+## Phase 07 — Reliability, RAG quality and final audit fixes
+
+### Implementation decisions
+
+- Restricted `withOptionalTransaction` non-transactional fallback in `document-indexing.service.ts` strictly to `NODE_ENV === 'test'`.
+- Improved `table-extraction.service.ts` and `pdf-extraction.service.ts` with fragment merging (`< 10pt` gap), horizontal column bands for right-aligned numbers and empty cells, two-row numeric table support, text-only table support, and conservative two-column reading-order reordering. Kept multi-page table continuation documented as an explicit limitation to preserve exact page-level quotation verification.
+- Expanded `retrievalQuestion` in `evidence.service.ts` for demonstratives, continuation starters, and short elliptical follow-ups while keeping standalone multi-word questions isolated and bounded to 254 tokens.
+- Added validated `TRUST_PROXY_HOPS` (`0–5`, default `0`) in `env.ts` / `app.ts` / `.env.example`.
+- Wrapped `sendQuestion` failure-cleanup transaction in `try/catch` (`chat.service.ts`) so original `ApiError`s are never masked.
+- Added consistent 401 session-expiry redirects across `DashboardPage`, `DocumentPreview`, and `ChatWorkspace`, silent stale-`localStorage` recovery on initial 404 restore, and an inline dark-Tailwind confirmation dialog for conversation deletion.
+
+### Validation performed
+
+- `npm run lint`, `npm run typecheck`, `npm run build`, and `npm run test -w @doclens/api` (**88/88** tests passing, including 5 new multi-case test blocks in `test/reliability-and-extraction.test.ts`).

@@ -1,7 +1,7 @@
 {
   "info": {
-    "name": "DocLens AI — Phase 04 API",
-    "description": "Health, auth, document, indexing retry, and semantic source retrieval endpoints. Groq and AI-generated answers are not implemented. Configure private backend environment and a queryable Atlas Vector Search index for search.",
+    "name": "DocLens AI - Phase 05 API",
+    "description": "Health, authentication, private PDF management, semantic retrieval and grounded Groq chat. All chat routes require the session cookie. Mutations require the configured Origin. Questions and relevant excerpts are transmitted to Groq. No credentials belong in this collection.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
@@ -447,9 +447,55 @@
           "name": "Retry indexing",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Origin", "value": "{{frontendOrigin}}" }],
+            "header": [
+              {
+                "key": "Origin",
+                "value": "{{frontendOrigin}}"
+              }
+            ],
             "url": "{{baseUrl}}/api/documents/{{documentId}}/retry-indexing",
             "description": "Retries eligible failed indexing of an owned document while preserving its PDF/pages. Returns 202, or 404 when unavailable/not eligible. Maximum three attempts."
+          },
+          "response": []
+        },
+        {
+          "name": "Replace document PDF",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Origin",
+                "value": "{{frontendOrigin}}"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "",
+                  "description": "Select the replacement PDF file."
+                }
+              ]
+            },
+            "url": "{{baseUrl}}/api/documents/{{documentId}}/versions",
+            "description": "Uploads a replacement PDF version for an owned document while keeping the current active version searchable until indexing completes."
+          },
+          "response": []
+        },
+        {
+          "name": "Delete document",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Origin",
+                "value": "{{frontendOrigin}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/documents/{{documentId}}",
+            "description": "Permanently deletes an owned document, all its versions, GridFS PDFs, extracted pages, chunks, and redacts dependent chat answers."
           },
           "response": []
         }
@@ -464,18 +510,234 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Origin", "value": "{{frontendOrigin}}" },
-              { "key": "Content-Type", "value": "application/json" }
+              {
+                "key": "Origin",
+                "value": "{{frontendOrigin}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
             ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"query\": \"What is the annual leave policy?\",\n  \"documentIds\": [],\n  \"limit\": 8\n}",
-              "options": { "raw": { "language": "json" } }
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             },
             "url": "{{baseUrl}}/api/retrieval/search",
             "description": "Empty or omitted documentIds searches all owned ready active versions. Selected foreign/ineligible IDs return 404. Scores are ranking diagnostics, not answer confidence; embeddings are never returned."
           },
           "response": []
+        }
+      ]
+    },
+    {
+      "name": "Grounded chat",
+      "description": "Owner-scoped conversations. No document deletion is performed by these routes.",
+      "item": [
+        {
+          "name": "Chat availability",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/chat/availability",
+            "description": "Reports Groq separately from core readiness."
+          }
+        },
+        {
+          "name": "Create conversation",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Origin",
+                "value": "{{frontendOrigin}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/chat/sessions",
+            "description": "Use all scope, or selected with owned document IDs. Saves sessionId.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"scopeMode\": \"all\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Created', () => pm.response.to.have.status(201));",
+                  "if (pm.response.code === 201) pm.collectionVariables.set('sessionId', pm.response.json().data.session.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List conversations",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/chat/sessions?page={{page}}&limit={{limit}}",
+            "description": "Owner-only, most-recent activity first."
+          }
+        },
+        {
+          "name": "Conversation details",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/chat/sessions/{{sessionId}}",
+            "description": "Foreign IDs return 404."
+          }
+        },
+        {
+          "name": "Conversation messages",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/chat/sessions/{{sessionId}}/messages?page={{page}}&limit={{limit}}",
+            "description": "Revalidates sources; stale content is hidden."
+          }
+        },
+        {
+          "name": "Ask grounded question",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Origin",
+                "value": "{{frontendOrigin}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/chat/sessions/{{sessionId}}/messages",
+            "description": "Set question and requestId. Keep requestId unchanged when retrying the same question; clear it before a new question.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"question\": \"{{question}}\",\n  \"requestId\": \"{{requestId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('requestId')) pm.collectionVariables.set('requestId', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) { const m = pm.response.json().data.message; pm.collectionVariables.set('messageId', m.id); if (m.citations.length) pm.collectionVariables.set('citationId', m.citations[0].citationId); }",
+                  "pm.test('JSON response', () => pm.expect(pm.response.json()).to.have.property('success'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rename conversation",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Origin",
+                "value": "{{frontendOrigin}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/chat/sessions/{{sessionId}}",
+            "description": "Only the owner can rename.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Policy questions\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Update document scope",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Origin",
+                "value": "{{frontendOrigin}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/chat/sessions/{{sessionId}}",
+            "description": "Scope changes hide incompatible prior context. Select ready owned documents.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"scopeMode\": \"selected\",\n  \"selectedDocumentIds\": [\n    \"{{documentId}}\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Open verified citation",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/chat/sessions/{{sessionId}}/messages/{{messageId}}/citations/{{citationId}}",
+            "description": "Returns an authorized excerpt and version-pinned fileUrl. Open the URL on baseUrl to view the original page."
+          }
+        },
+        {
+          "name": "Delete conversation",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Origin",
+                "value": "{{frontendOrigin}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/chat/sessions/{{sessionId}}",
+            "description": "Permanently removes this owned conversation and messages, not its documents. In-flight answers cannot recreate it."
+          }
         }
       ]
     }
@@ -526,6 +788,31 @@
     {
       "key": "limit",
       "value": "20",
+      "type": "string"
+    },
+    {
+      "key": "sessionId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "messageId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "citationId",
+      "value": "S1",
+      "type": "string"
+    },
+    {
+      "key": "question",
+      "value": "How many annual leave days are provided?",
+      "type": "string"
+    },
+    {
+      "key": "requestId",
+      "value": "",
       "type": "string"
     }
   ]

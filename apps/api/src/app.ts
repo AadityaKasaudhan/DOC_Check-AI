@@ -11,10 +11,12 @@ import { healthRouter } from './routes/health.js';
 import { readyRouter } from './routes/ready.js';
 import { documentsRouter } from './routes/documents.js';
 import { retrievalRouter } from './routes/retrieval.js';
+import { chatRouter } from './routes/chat.js';
 
 export const app = express();
 
 app.disable('x-powered-by');
+app.set('trust proxy', env.trustProxyHops);
 app.use(helmet());
 app.use(cors({ origin: env.frontendUrl, credentials: true }));
 app.use(express.json({ limit: '32kb' }));
@@ -25,5 +27,6 @@ app.use('/api/ready', readyRouter);
 app.use('/api/auth', requireAllowedOrigin, authRouter);
 app.use('/api/documents', requireAllowedOrigin, documentsRouter);
 app.use('/api/retrieval', requireAllowedOrigin, retrievalRouter);
+app.use('/api/chat', requireAllowedOrigin, chatRouter);
 app.use(notFound);
 app.use(errorHandler);

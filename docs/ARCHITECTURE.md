@@ -83,10 +83,84 @@ Omitted or empty `documentIds` means all eligible owned active versions. A forei
 
 The 2026-12-12 live verification used the configured Atlas deployment: the Vector Search index was queryable, four synthetic two-page PDFs completed extraction/indexing, six answerable retrieval queries achieved Recall@8 of 6/6 and MRR of 0.9167, and the dashboard search flow returned a page-2 source. The small synthetic dataset is not a general retrieval-quality guarantee; unsupported questions still return ranked passages without a calibrated abstention threshold. In-memory MongoDB cannot execute `$vectorSearch`; automated checks cover real local embeddings, token-aware chunking, security gates, failure/retry, and vector-stage construction. The persistent processor still needs a non-serverless deployment adapter. Extraction remains best-effort; no OCR or Groq integration exists.
 
-## Planned after Phase 04
+## Phase 05: grounded conversations (implemented)
 
 ```text
 Retrieved owner-scoped passages → Qwen via Groq → answer with page-level citations
 ```
 
-Conversation models, answer generation, document replacement/deletion, OCR, and Vercel production deployment are future work.
+### Data and consistency
+
+`chat_sessions` stores immutable owner, title, all/selected scope, selected IDs, scope revision, last activity and a bounded generation lease with a unique generation ID. Its owner/activity index supports paginated lists. `chat_messages` stores owner/session/request IDs, user or assistant role, bounded content/status, answer status, citations, all source-version dependencies, model and provider-reported usage. It has an owner/session/time index, a unique owner/session/request/role index for deduplication, and a dependency index for Phase 06 invalidation. No hidden reasoning, credentials, raw embeddings or full constructed prompts are stored.
+
+Session acquisition, final publication and conversation deletion use MongoDB transactions. Each final publication writes the session and fences all contributing document/version records in the same transaction as message persistence. These real writes conflict with concurrent document/version changes, including active-version or ready-state changes. A generation ID prevents a superseded attempt from publishing under a newer lease. Scope revision changes make prior history ineligible. Every history read revalidates all source dependencies, hiding stale content and citations. Deletion cannot recreate messages from an in-flight completion or error handler.
+
+These are not universal lifecycle guarantees: a source can change after the final committed/read check but before response bytes reach the browser. Phase 06 must coordinate document deletion/replacement and durable chat invalidation; already delivered client content cannot be remotely erased. Do not bypass lifecycle writes using external scripts in production. MongoDB standalone servers do not support these chat transactions.
+
+### RAG sequence
+
+```mermaid
+sequenceDiagram
+  participant UI as Chat workspace
+  participant API as Chat API
+  participant DB as MongoDB
+  participant RAG as Existing retrieval + RAG
+  participant Groq
+  UI->>API: Question + stable request ID + cookie
+  API->>DB: Owner/scope checks; atomic generation lease
+  API->>DB: Load bounded, source-valid history
+  API->>RAG: Resolve follow-up and retrieve current evidence
+  RAG->>DB: Existing owner/active-version Atlas query and revalidation
+  RAG->>RAG: Deduplicate, rank, keep whole passages within budget
+  alt No usable evidence
+    RAG-->>API: Insufficient evidence; no Groq call
+  else Evidence available
+    RAG->>DB: Revalidate source dependencies and session
+    RAG->>Groq: Trusted system prompt + untrusted JSON evidence
+    Groq-->>RAG: Structured answer, quotes, source IDs, operands
+    RAG->>RAG: Zod, markers, exact normalized quotes, arithmetic
+    RAG->>Groq: Separate semantic evidence check
+    Groq-->>RAG: Supported boolean only
+    RAG->>DB: Revalidate ownership and lifecycle again
+    RAG-->>API: Validated response or safe fallback
+  end
+  API->>DB: Transaction: session/version fences + message persistence
+  API-->>UI: Validated answer and authoritative citations
+  UI->>API: Open citation
+  API->>DB: Revalidate session, source dependencies and chunk
+  API-->>UI: Excerpt + version-pinned authenticated PDF link
+```
+
+### Prompt, relevance and privacy boundaries
+
+The version-controlled system prompt is separate from serialized user questions, history, document names and evidence records. The LLM has no database, filesystem, internet or execution tools. The server assigns `S1...Sn` IDs and maintains authoritative metadata. Citation text uses NFKC Unicode normalization and collapsed whitespace for substring verification; identifiers and exact quotes are necessary but not sufficient for semantic correctness. Each factual paragraph needs a citation, and an additional bounded model pass checks claim support and conflicts. One corrective generation retry is allowed; raw malformed output is never returned. Arithmetic supports sum, difference and percentage change from quoted numeric operands, computed in the backend; semantic verification checks units and row completeness.
+
+Relevance uses existing vector scores, a small lexical-overlap ranking adjustment, duplicate suppression and whole-passage context selection. There is no invented universal score threshold. The generation model must assess sufficiency rather than answer from irrelevant top-K hits. Unsupported questions produce a canonical abstention. The separate verifier is still an LLM and can share failure modes with the generator; tests and the small synthetic evaluation do not prove perfect hallucination or injection prevention.
+
+Follow-ups use bounded prior user questions to resolve references, subject to the existing MiniLM query token limit, and perform fresh retrieval. Compatible conversation messages are untrusted reference context, never factual evidence. All dependencies from context and supplied sources are tracked, including uncited versions. Scope changes hide earlier messages to prevent scope leakage. Ambiguous or unsupported follow-ups should abstain.
+
+Local MiniLM creates embeddings. **Selected private excerpts, the question and bounded context are sent to Groq for inference.** The API key stays server-side. The selected model is explicit, account-validated and never silently replaced. Context uses a conservative byte-based upper bound plus schema/system/output overhead. Availability is reported separately from database readiness. Provider calls have bounded timeouts, retries and per-process concurrency; 429 retry delays longer than two seconds are returned to the caller rather than held indefinitely. Chat request limits are owner-based and per-process.
+
+## Phase 07: reliability, extraction and UX hardening (implemented)
+
+- **PDF & Table Extraction:** `table-extraction.service.ts` merges word-spaced prose fragments (`< 10pt` gap), aligns cells via horizontal column bands with midpoint boundaries (supporting right-aligned numbers and empty cells without column shifting), supports two-row numeric tables and text-only tables, and reorders two-column prose pages when no tables span the gutter. Multi-page table header carry-forward remains intentionally unimplemented to preserve strict page-level quotation provenance.
+- **Conversational Retrieval:** `evidence.service.ts` resolves demonstratives, continuation prefixes, and short elliptical follow-ups against the latest compatible user turn while excluding invalidated turns and bounding query length to 254 tokens.
+- **Reverse Proxy & Error Handling:** `TRUST_PROXY_HOPS` (default `0`, configurable `0–5`) prevents arbitrary `X-Forwarded-For` spoofing while supporting reverse proxies. `sendQuestion` wraps failure-cleanup transactions in `try/catch` so original `ApiError` responses are never masked.
+- **Frontend Session & Storage Recovery:** `DashboardPage`, `DocumentPreview`, and `ChatWorkspace` redirect consistently to `/login` on HTTP 401, clear stale `localStorage` session IDs on initial 404 restore, and use inline dark-Tailwind confirmation dialogs.
+
+## Phase 06B: atomic document replacement & version management (implemented)
+
+`POST /api/documents/:documentId/versions` uploads a new PDF version under the same logical `documentId` (`versionNumber = latestVersionNumber + 1`), enforcing ownership, Origin checks, duplicate-hash checks, storage quotas, and single-in-flight replacement (`409 REPLACEMENT_IN_PROGRESS` if another version is processing).
+
+- **Active vs. Latest Semantics:** While the replacement version (`latestVersionId`) is `uploading → pending → processing → extracted → indexing`, `Document.activeVersionId` and `Document.status: 'ready'` remain on the previous version so existing retrieval and citations continue working uninterrupted. If the replacement fails before activation, the previous active version is preserved and retry remains available.
+- **Atomic Activation & Fencing:** Once indexing and Atlas visibility pass, a MongoDB transaction atomically verifies the document is not `deleting`, verifies the worker's `indexingLease`, swaps `activeVersionId` to the new version, increments `chatReadFence`, transitions the prior active version to `status: 'superseded'`, redacts assistant `ChatMessage`s referencing the superseded `versionId`, and marks dependent user turns `invalidated` while preserving `ChatSession.selectedDocumentIds`.
+- **Superseded Retention Policy & Recovery:** Minimal `DocumentVersion` metadata (`status: 'superseded'`) is retained for auditability and excluded from storage quotas, while superseded `DocumentChunk`s, `DocumentPage`s, and GridFS binaries are purged asynchronously via `cleanupSupersededVersion()` and recovered by `recoverInterruptedDeletions()` if interrupted. Atlas Vector Search eventual consistency is mitigated by `retrieval.service.ts` post-read revalidation against `activeVersionId`. Complete document deletion removes every version (including `superseded` metadata).
+
+## Phase 06A: complete document deletion (implemented)
+
+`DELETE /api/documents/:documentId` enforces owner-only access (404 for foreign/missing IDs) and Origin checks, then executes a two-phase recoverable deletion:
+
+1. **Atomic fence & chat invalidation (MongoDB transaction):** Transitions `Document` and all `DocumentVersion`s to `status: 'deleting'`, clears `activeVersionId` and `indexingLease`, increments `chatReadFence`, pulls the document from `ChatSession.selectedDocumentIds` (incrementing `scopeRevision` without broadening `scopeMode: 'selected'` into `'all'`), redacts stored assistant answers/citations/dependencies in `ChatMessage`, and marks dependent user turns `invalidated`.
+2. **Physical storage purge & recovery:** Deletes all GridFS files and binary chunks across all versions, `DocumentChunk`, `DocumentPage`, `DocumentVersion`, and finally the `Document` record. If GridFS cleanup fails, the document remains in `status: 'deleting'` (404 on all endpoints, excluded from retrieval and workers), returns 500 `DELETION_INCOMPLETE`, and is automatically resumed by `recoverInterruptedDeletions()` or a retried `DELETE`.
+
+**Limitations:** Atlas Vector Search index updates are eventually consistent; `retrieval.service.ts` post-read revalidation rejects any stale vector candidates. Third-party LLM provider logs/caches (Groq) or database backups outside the application's control cannot be retroactively erased.

@@ -29,6 +29,8 @@ export async function storePdf(
 
 export async function deleteStoredPdf(fileId: mongoose.Types.ObjectId): Promise<void> {
   if (await getStoredPdf(fileId)) await bucket().delete(fileId);
+  const database = mongoose.connection.db;
+  if (database) await database.collection(`${env.gridFsBucketName}.chunks`).deleteMany({ files_id: fileId });
 }
 
 export async function getStoredPdf(fileId: mongoose.Types.ObjectId) {

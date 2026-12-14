@@ -1,6 +1,6 @@
 import mongoose, { Schema } from 'mongoose';
 
-export const documentStatuses = ['uploading', 'pending', 'processing', 'extracted', 'indexing', 'ready', 'failed'] as const;
+export const documentStatuses = ['uploading', 'pending', 'processing', 'extracted', 'indexing', 'ready', 'failed', 'deleting', 'superseded'] as const;
 export type DocumentStatus = typeof documentStatuses[number];
 
 export interface DocumentRecord {
@@ -10,6 +10,7 @@ export interface DocumentRecord {
   activeVersionId: mongoose.Types.ObjectId | null;
   latestVersionId: mongoose.Types.ObjectId | null;
   status: DocumentStatus;
+  deletionStartedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -21,7 +22,9 @@ const schema = new Schema<DocumentRecord>({
   activeVersionId: { type: Schema.Types.ObjectId, default: null, ref: 'DocumentVersion' },
   latestVersionId: { type: Schema.Types.ObjectId, default: null, ref: 'DocumentVersion' },
   status: { type: String, enum: documentStatuses, required: true, default: 'uploading' },
+  deletionStartedAt: { type: Date, default: null },
 }, { timestamps: true });
 
 schema.index({ userId: 1, createdAt: -1 });
+schema.index({ status: 1, deletionStartedAt: 1 });
 export const Document = mongoose.model<DocumentRecord>('Document', schema);
